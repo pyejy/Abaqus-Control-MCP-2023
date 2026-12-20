@@ -15,7 +15,7 @@ Abaqus 内嵌 **Python 3**(2024+)。本目录是它的**完整版移植**,让同
 
 ```
 ┌─────────────────────────┐   stdio    ┌──────────────────────────┐  TCP 127.0.0.1:48152  ┌────────────────────────────┐
-│  Claude Code / Cursor   │ ─────────> │  MCP server (server.py)  │ <──────────────────── │  Abaqus/CAE 2023 内核        │
+│  Cursor / MCP client    │ ─────────> │  MCP server (server.py)  │ <──────────────────── │  Abaqus/CAE 2023 内核        │
 │                         │            │  = 系统 Python 3.13       │                       │  = 内嵌 Python 2.7.15        │
 └─────────────────────────┘            └──────────────────────────┘                       └────────────────────────────┘
                                        这一侧不改(Py3)                                    这一侧是本移植的重点(Py2.7)
@@ -75,14 +75,6 @@ install_plugin.bat
 
 > 换目录:`set ABAQUS_MCP_PLUGIN_DIR=你的目录 & install_plugin.bat`
 
-### 3)接进 Claude Code(MCP 客户端注册)
-
-```bash
-claude mcp add abaqus -- python -m abaqus_mcp_bridge.server
-```
-
-重启 Claude 后 `/mcp` 应看到 `abaqus`(✔ Connected)。
-
 ---
 
 ## 日常使用
@@ -91,11 +83,11 @@ claude mcp add abaqus -- python -m abaqus_mcp_bridge.server
    (消息区出现 `Listening on 127.0.0.1:48152`)
 2. 普通命令行验证:
    ```bat
-   cd /d D:\DataBase\claudecode\cabbage\abaqus_link
+   cd /d D:\Abaqus-Control-MCP-2023
    python -m abaqus_mcp_bridge.cli check
    ```
    期望:`ok:true` 且 `python: 2.7.15`。
-3. 之后在 Claude 里用工具:`ping` / `run_python` / `set_workdir` /
+3. 之后在 MCP 客户端里用工具:`ping` / `run_python` / `set_workdir` /
    `monitor_job_status` / `inspect_odb` / `capture_viewport`。
 
 试一条会故意报错的,看诊断面板是否在 2.7 上工作:

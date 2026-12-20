@@ -34,7 +34,7 @@
 
 ### P3 · 工作流技能 — `skills/abaqus-mcp-workflow/SKILL.md`
 把生态里反复踩的 Abaqus API/2.7 坑固化成速查（区域引用、setFrame 整型索引、张量 refinement、
-print ASCII、.lck、非阻塞提交、token 纪律）。作为交付物放项目内；装到 `~/.claude/skills/` 即全局可用。
+print ASCII、.lck、非阻塞提交、token 纪律）。作为交付物放项目内；复制到所用 MCP 客户端的全局 skills 目录即全局可用。
 
 ### INSTRUCTIONS（server.py）
 新增「优先工具 > 裸 run_python」段落与「结果体量规则」，让 agent 主动用 get_model_info /

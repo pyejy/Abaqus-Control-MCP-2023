@@ -5,7 +5,7 @@
 
 ## 最省事的做法：让 AI 自己找
 
-如果你在用 Claude Code / Cursor 之类的 AI 助手，直接把这句话丢给它：
+如果你在用 Cursor 之类的 AI 助手，直接把这句话丢给它：
 
 > 帮我把这个仓库的 Abaqus 插件装好。先确定我这台机器上 Abaqus/CAE 实际扫描的
 > `abaqus_plugins` 目录，再设 `ABAQUS_MCP_PLUGIN_DIR` 指向它，然后跑 `install_plugin.bat`。

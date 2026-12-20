@@ -25,10 +25,9 @@ echo  Server installed. Entry points now available:
 echo     abaqus-control-mcp-server
 echo     abaqus-control-check / doctor / setup
 echo.
-echo  Register with Claude Code (MCP stdio server):
-echo     claude mcp add abaqus -- ^
-echo         python -m abaqus_mcp_bridge.server
-echo  (or point your MCP client's command at "abaqus-control-mcp-server")
+echo  Register with your MCP client (stdio server):
+echo     abaqus-control-mcp-server
+echo  (or: python -m abaqus_mcp_bridge.server)
 echo ===========================================================================
 goto :eof
 

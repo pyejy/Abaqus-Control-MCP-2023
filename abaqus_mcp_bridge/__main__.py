@@ -1,6 +1,6 @@
 """Entry point for the abaqus MCP bridge (path-anchored).
 
-Lets Claude Code start this server with an absolute path, so it always imports
+Lets MCP clients start this server with an absolute path, so it always imports
 the ``abaqus_mcp_bridge`` package that lives right next to this file -- even if
 the process working directory is somewhere else. No editable install required.
 Keeps 2.7-safe server code untouched; this small wrapper is Python-3 only.

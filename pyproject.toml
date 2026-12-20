@@ -1,9 +1,9 @@
 [project]
 name = "abaqus-control-mcp"
 version = "1.0.0"
-description = "Abaqus 2023 / Python 2.7 port of the Abaqus-Control-MCP bridge for real-time control of Abaqus/CAE through Claude, Cursor, and other MCP clients (upstream: Whfkl/Abaqus-Control-MCP)."
+description = "Abaqus 2023 / Python 2.7 port of the Abaqus-Control-MCP bridge for real-time control of Abaqus/CAE through Cursor and other MCP clients (upstream: Whfkl/Abaqus-Control-MCP)."
 requires-python = ">=3.10"
-keywords = ["abaqus", "mcp", "automation", "cae", "finite-element", "claude", "ai"]
+keywords = ["abaqus", "mcp", "automation", "cae", "finite-element", "ai"]
 dependencies = [
     "mcp>=1.0.0",
     "anyio>=3.0.0",
