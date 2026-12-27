@@ -39,7 +39,8 @@ def _execute(code):
     # mdb/session are injected when available (only inside a real Abaqus run).
     try:
         from abaqus import mdb, session
-    except Exception:
+    except ImportError:
+        # Running standalone outside Abaqus/CAE; leave namespace as-is.
         pass
     else:
         _GLOBALS["mdb"] = mdb

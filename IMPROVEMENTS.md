@@ -34,7 +34,7 @@
 
 ### P3 · 工作流技能 — `skills/abaqus-mcp-workflow/SKILL.md`
 把生态里反复踩的 Abaqus API/2.7 坑固化成速查（区域引用、setFrame 整型索引、张量 refinement、
-print ASCII、.lck、非阻塞提交、token 纪律）。作为交付物放项目内；复制到所用 MCP 客户端的全局 skills 目录即全局可用。
+print ASCII、.lck、非阻塞提交、token 纪律）。作为交付物放项目内；装到 `~/.claude/skills/` 即全局可用。
 
 ### INSTRUCTIONS（server.py）
 新增「优先工具 > 裸 run_python」段落与「结果体量规则」，让 agent 主动用 get_model_info /
@@ -77,6 +77,9 @@ submit_job / extract_kpis，而不是每次手写样板再撞 token 墙。
   2.7 环境）；若要跑系统侧新代码，须手动 `sys.path.insert(0, <pro 目录>)` 后导入
   `diagnostics` 再 exec 目标 snippet（本次实测即如此验证 P0 / 各工具逻辑）。
 
-## 尚未做（调研清单里的 Tier 2/3，按需再加）
-- `check_silent_failures`（收敛但答案错的检测）、`diagnose_job` 正则库增强、typed 建模快捷工具、
-  视口云图 `capture_result_contours`、capsule/diff 回归 QA 层、unit-system helper。
+## Tier 2/3 工具与加固（2026-12）
+- **`check_silent_failures(odb_path, job_name?, workdir?, max_mises_mpa=2000.0, max_peeq_fraction=0.5, max_final_temp_c=40.0)`** — 审计收敛后的 ODB 与可选 `.sta`/`.msg`/`.dat`，检测缺失步/未完结步长、NaN/Inf、全零 U/S、过高 Mises/位移、过大 PEEQ 屈服比例、高于环境温度的残余温度及过多警告/切回；返回纯标量 `{status: "ok"|"warn"|"fail", checks, counts, summary}`。
+- **`diagnose_job(job_name, workdir?)`** — 扫描 `.sta`/`.msg`/`.dat`/`.log`/`.lck`，覆盖收敛切回、零主元/数值奇异、单元过度畸变、负特征值、License 错误、Fortran 编译/链接错误、缺失用户子程序、内存/磁盘不足及残留 `.lck`，返回带 Abaqus 2023 修复建议的结构化 findings。
+- **`capture_result_contours(odb_path, variable='S', invariant='Mises', component=None, step_index=-1, frame_index=-1, view='Iso', output_path=None, width=1600, height=1000)`** — 视口打开 ODB、整型索引 `setFrame`、配置 `setPrimaryVariable`/视角、调用 `vp.restore()`、避免 `.png.png` 双后缀并确保 ASCII 安全路径导出 PNG，返回元数据 + `output_path` + `image_base64`。
+- **异常处理与 Py2.7 加固** — 清理 `server.py` / `diagnostics.py` / `agent.py` / `gui_plugin.py` 中全部静默 `except Exception: pass` 为精确 Py2.7 兼容异常元组或轻量日志；将 `ping` 中残留的 `os.cpu_count()` 替换为 `multiprocessing.cpu_count()` + `NUMBER_OF_PROCESSORS` 兜底。
+- **离线测试套件** — 新增 `tests/test_py27_compat.py`（静态审计 4 个 Py2.7 模块及 `server.py`/`gui_plugin.py` 全部内嵌内核代码片段，校验 `protocol.py` 仅在服务端 Py3 侧使用且无静默吞异常）与 `tests/test_server_tools.py`（mock `_exec` 验证 FastMCP 14 个工具注册、3 个新工具全路径及 `diagnostics.safe_return_value()`）。

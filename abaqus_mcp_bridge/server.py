@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sys
 import time
 from typing import Any
 
@@ -48,8 +49,8 @@ def _ensure_gui_plugin() -> None:
             if target.exists() and target.read_bytes() == Path(src).read_bytes():
                 return
             shutil.copy2(src, target)
-    except Exception:
-        pass
+    except (OSError, ImportError, ValueError) as exc:
+        sys.stderr.write(f"[abaqus-mcp] failed to install GUI plugin to {plugin_dir}: {exc}\n")
 
 
 _ensure_gui_plugin()
@@ -89,6 +90,9 @@ PREFERRED TOOLS OVER RAW run_python (fall back to run_python only for these can'
 - get_model_info(model_name?, detail) — inspect current model state in ONE call. Use it FIRST to see parts/sets/steps/loads/jobs before editing, instead of guessing names. detail='full' adds per-entity types when you need them.
 - submit_job(job_name, model_name?, cpus?, blocking=False) — create+submit a job. Leave blocking=False and poll with monitor_job_status; do NOT put waitForCompletion() inside run_python (it can freeze the CAE kernel thread).
 - extract_kpis(odb_path, queries=[...]) — pull result NUMBERS (max/min/mean Mises at a set, tip displacement, reaction sum…) as scalars. This is how you read results; NEVER loop field.values yourself and set them as `result`.
+- check_silent_failures(odb_path, ...) — verify a completed run is physically credible (no NaN/zero fields, extreme Mises/displacement, excessive yield fraction, residual temp, cutbacks, incomplete step time).
+- diagnose_job(job_name, workdir?) — parse .sta/.msg/.dat/.log/.lck with Abaqus 2023 error/warning patterns and return actionable remediation hints.
+- capture_result_contours(odb_path, variable='S', invariant='Mises', ...) — open ODB in viewport, configure contour plot/frame/view, call vp.restore(), export PNG to an ASCII-safe path.
 - read_odb_field / read_odb_history — paged or CSV-exported extraction when you truly need arrays (offset/limit, export_csv). History is auto-downsampled.
 RESULT-SIZE RULE: run_python truncates an oversized `result` automatically (returns {__truncated__, total, sample}). So return SCALARS or small dicts from run_python; for big data use export_csv=… + read the file, or write CSV/NPY to the workdir and return its path. Do not try to serialize thousands of nodes/elements inline.
 
@@ -246,10 +250,17 @@ async def ping(timeout: float | None = None) -> dict[str, Any]:
     return await _exec(
         "from abaqus import mdb, session\n"
         "import os, sys, platform\n"
+        "_cpus = None\n"
         "try:\n"
-        "    _cpus = os.cpu_count()\n"
-        "except Exception:\n"
-        "    _cpus = None\n"
+        "    import multiprocessing\n"
+        "    _cpus = multiprocessing.cpu_count()\n"
+        "except (ImportError, NotImplementedError, OSError):\n"
+        "    _env_cpus = os.environ.get('NUMBER_OF_PROCESSORS')\n"
+        "    if _env_cpus:\n"
+        "        try:\n"
+        "            _cpus = int(_env_cpus)\n"
+        "        except (TypeError, ValueError):\n"
+        "            _cpus = None\n"
         "result = {\n"
         "  'python': sys.version,\n"
         "  'executable': sys.executable,\n"
@@ -359,7 +370,7 @@ if not job_name:
                 val = getattr(job, attr, None)
                 if val is not None:
                     j[attr] = str(val)
-            except Exception:
+            except (AttributeError, TypeError, ValueError, RuntimeError):
                 pass
         jobs.append(j)
     result = {'jobs': jobs}
@@ -420,7 +431,7 @@ def _params(region_obj):
     try:
         for k, v in region_obj.params.items():
             out[k] = str(v)
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         pass
     return out
 
@@ -522,7 +533,7 @@ else:
             for el in r.elements:
                 et = el.type
                 elem_counts[str(et)] = elem_counts.get(str(et), 0) + 1
-        except Exception:
+        except (AttributeError, TypeError, RuntimeError):
             pass
     info['mesh'] = {'nodes': nodes, 'elements': elems,
                     'element_types': elem_counts if full else {}}
@@ -648,7 +659,7 @@ try:
             try:
                 with open(sta) as f:
                     tail = f.read().splitlines()[-5:]
-            except Exception:
+            except (IOError, OSError):
                 pass
             out['sta_tail'] = tail
         result = out
@@ -766,7 +777,7 @@ finally:
     try:
         if odb is not None:
             odb.close()
-    except Exception:
+    except (OSError, IOError, RuntimeError, AttributeError):
         pass
 """.replace("__ODB_PATH__", json.dumps(odb_path))
     return await _exec(code, timeout or 60.0)
@@ -826,6 +837,8 @@ def _value_of(vv, component, invariant):
         data = getattr(vv, 'data', None)
         if data is None:
             return None
+        if isinstance(data, (int, float)):
+            return float(data)
         n = len(data)
         if n == 1:
             return float(data[0])
@@ -950,7 +963,8 @@ except Exception as e:
 finally:
     try:
         if odb is not None: odb.close()
-    except Exception: pass
+    except (OSError, IOError, RuntimeError, AttributeError):
+        pass
 """.replace("__ODB__", json.dumps(odb_path)) \
    .replace("__FIELD__", json.dumps(field)) \
    .replace("__STEP__", json.dumps(step)) \
@@ -1040,7 +1054,8 @@ except Exception as e:
 finally:
     try:
         if odb is not None: odb.close()
-    except Exception: pass
+    except (OSError, IOError, RuntimeError, AttributeError):
+        pass
 """.replace("__ODB__", json.dumps(odb_path)) \
    .replace("__SERIES__", json.dumps(series)) \
    .replace("__STEP__", json.dumps(step)) \
@@ -1149,7 +1164,8 @@ except Exception as e:
 finally:
     try:
         if odb is not None: odb.close()
-    except Exception: pass
+    except (OSError, IOError, RuntimeError, AttributeError):
+        pass
 """.replace("__ODB__", json.dumps(odb_path)) \
    .replace("__QUERIES__", _json.dumps(queries if isinstance(queries, list) else [])) \
    .replace("__HELPERS__", _ODB_HELPERS)
@@ -1204,7 +1220,7 @@ try:
         b64 = base64.b64encode(f.read()).decode('ascii')
     try:
         os.unlink(tmp_name)
-    except Exception:
+    except OSError:
         pass
     result = {
         'success': True,
@@ -1219,6 +1235,803 @@ except Exception as e:
 """.replace("__VP__", json.dumps(viewport_name)) \
       .replace("__FMT__", json.dumps(image_format.upper()))
     return await _exec(code, timeout or 60.0)
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics, silent-failure audit & contour capture (Tier 2/3)
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+async def check_silent_failures(
+    odb_path: str,
+    job_name: str | None = None,
+    workdir: str | None = None,
+    max_mises_mpa: float = 2000.0,
+    max_peeq_fraction: float = 0.5,
+    max_final_temp_c: float = 40.0,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Audit a converged ODB (and optional .sta/.msg/.dat) for silent failure signals.
+
+    Flags physically suspect results even when the solver reports completion:
+    missing steps/frames, incomplete step time, NaN/Inf values, all-zero U/S
+    fields, extreme Mises stress or displacement, excessive PEEQ yield fraction,
+    residual temperature above ambient, and excessive warnings/cutbacks.
+
+    Returns a scalar dict: {success, status ('ok'|'warn'|'fail'), odb, job_name,
+    workdir, checks: [...], counts: {...}, summary}.
+    """
+    code = r"""
+import os, re, math
+from odbAccess import openOdb
+ODB_PATH = __ODB__
+JOB_NAME = __JOB__
+WORKDIR = __WORKDIR__
+MAX_MISES = float(__MAX_MISES__)
+MAX_PEEQ_FRAC = float(__MAX_PEEQ_FRAC__)
+MAX_FINAL_TEMP = float(__MAX_FINAL_TEMP__)
+__HELPERS__
+
+def _add_check(checks, name, status, value, threshold, message):
+    checks.append({
+        'name': name,
+        'status': status,
+        'value': value,
+        'threshold': threshold,
+        'message': message,
+    })
+
+def _has_nonfinite(x):
+    if isinstance(x, (int, float)):
+        return math.isnan(x) or math.isinf(x)
+    return False
+
+def _norm_of(data):
+    if data is None:
+        return None
+    if isinstance(data, (int, float)):
+        return abs(float(data))
+    try:
+        total = 0.0
+        for comp in data:
+            total += float(comp) * float(comp)
+        return math.sqrt(total)
+    except (TypeError, ValueError):
+        return None
+
+def _approx_char_length(odb, max_nodes=5000):
+    try:
+        ra = odb.rootAssembly
+        xmin = ymin = zmin = None
+        xmax = ymax = zmax = None
+        seen = 0
+        for iname in ra.instances.keys():
+            inst = ra.instances[iname]
+            nodes = getattr(inst, 'nodes', None)
+            if not nodes:
+                continue
+            nlen = len(nodes)
+            stride = max(1, nlen // max(1, (max_nodes // max(1, len(ra.instances)))))
+            idx = 0
+            while idx < nlen and seen < max_nodes:
+                c = nodes[idx].coordinates
+                x, y, z = float(c[0]), float(c[1]), float(c[2])
+                if xmin is None:
+                    xmin = xmax = x
+                    ymin = ymax = y
+                    zmin = zmax = z
+                else:
+                    if x < xmin: xmin = x
+                    if x > xmax: xmax = x
+                    if y < ymin: ymin = y
+                    if y > ymax: ymax = y
+                    if z < zmin: zmin = z
+                    if z > zmax: zmax = z
+                seen += 1
+                idx += stride
+        if xmin is None:
+            return None
+        dx = xmax - xmin
+        dy = ymax - ymin
+        dz = zmax - zmin
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    except (AttributeError, TypeError, ValueError, IndexError):
+        return None
+
+odb = None
+checks = []
+resolved_job = JOB_NAME
+if not resolved_job:
+    base = os.path.basename(ODB_PATH)
+    resolved_job = os.path.splitext(base)[0]
+resolved_wd = WORKDIR
+if not resolved_wd:
+    resolved_wd = os.path.dirname(ODB_PATH) or os.getcwd()
+
+result = {}
+try:
+    odb = openOdb(path=ODB_PATH, readOnly=True)
+    steps = list(odb.steps.keys())
+    if not steps:
+        _add_check(checks, 'odb_steps', 'fail', 0, 1, 'ODB contains no steps.')
+    else:
+        _add_check(checks, 'odb_steps', 'ok', len(steps), 1, 'Found %d step(s).' % len(steps))
+        # Step time completion check across all steps
+        incomplete_steps = []
+        for sname in steps:
+            s_obj = odb.steps[sname]
+            frames = _pick_step_frames(s_obj)
+            t_period = float(getattr(s_obj, 'timePeriod', 0.0) or 0.0)
+            if not frames:
+                incomplete_steps.append('%s(no_frames)' % sname)
+            elif t_period > 0.0:
+                last_t = float(getattr(frames[-1], 'frameValue', 0.0) or 0.0)
+                if last_t < 0.999 * t_period:
+                    incomplete_steps.append('%s(%.4g/%.4g)' % (sname, last_t, t_period))
+        if incomplete_steps:
+            _add_check(checks, 'step_completion', 'fail', len(incomplete_steps), 0,
+                       'Incomplete step(s): ' + ', '.join(incomplete_steps))
+        else:
+            _add_check(checks, 'step_completion', 'ok', 0, 0,
+                       'All steps reached configured timePeriod.')
+
+        last_step_name = steps[-1]
+        last_frames = _pick_step_frames(odb.steps[last_step_name])
+        if not last_frames:
+            _add_check(checks, 'last_frame', 'fail', 0, 1,
+                       'Last step %s has no frames.' % last_step_name)
+        else:
+            last_frame = last_frames[-1]
+            fo_map = last_frame.fieldOutputs
+            fo_keys = list(fo_map.keys())
+
+            # NaN/Inf scan across common fields
+            nonfinite_fields = {}
+            for fname in ('U', 'S', 'PEEQ', 'NT11', 'TEMP', 'RF'):
+                if fname not in fo_keys:
+                    continue
+                vals = fo_map[fname].values
+                bad = 0
+                for idx in range(len(vals)):
+                    vv = vals[idx]
+                    d = getattr(vv, 'data', None)
+                    if d is None:
+                        continue
+                    if isinstance(d, (int, float)):
+                        if _has_nonfinite(d):
+                            bad += 1
+                    else:
+                        try:
+                            for comp in d:
+                                if _has_nonfinite(comp):
+                                    bad += 1
+                                    break
+                        except TypeError:
+                            pass
+                if bad > 0:
+                    nonfinite_fields[fname] = bad
+            if nonfinite_fields:
+                _add_check(checks, 'nan_or_inf_fields', 'fail', sum(nonfinite_fields.values()), 0,
+                           'Non-finite values detected: %r' % (nonfinite_fields,))
+            else:
+                _add_check(checks, 'nan_or_inf_fields', 'ok', 0, 0,
+                           'No NaN/Inf values in inspected fields.')
+
+            # Zero-field check on U and S
+            zero_fields = []
+            for fname in ('U', 'S'):
+                if fname not in fo_keys:
+                    continue
+                vals = fo_map[fname].values
+                if len(vals) == 0:
+                    continue
+                any_nonzero = False
+                for idx in range(len(vals)):
+                    nm = _norm_of(getattr(vals[idx], 'data', None))
+                    if nm is not None and nm > 0.0 and not math.isnan(nm):
+                        any_nonzero = True
+                        break
+                if not any_nonzero:
+                    zero_fields.append(fname)
+            if zero_fields:
+                _add_check(checks, 'zero_fields', 'warn', len(zero_fields), 0,
+                           'All-zero field(s) in final frame: ' + ', '.join(zero_fields))
+            else:
+                _add_check(checks, 'zero_fields', 'ok', 0, 0,
+                           'Inspected U/S fields are non-zero.')
+
+            # Extreme Mises stress check
+            if 'S' in fo_keys:
+                s_vals = fo_map['S'].values
+                max_mises = None
+                for idx in range(len(s_vals)):
+                    m = _value_of(s_vals[idx], None, 'Mises')
+                    if isinstance(m, (int, float)) and not _has_nonfinite(m):
+                        if max_mises is None or m > max_mises:
+                            max_mises = float(m)
+                if max_mises is None:
+                    _add_check(checks, 'extreme_mises', 'warn', None, MAX_MISES,
+                               'Could not evaluate Mises stress from S field.')
+                elif max_mises > MAX_MISES:
+                    _add_check(checks, 'extreme_mises', 'warn', round(max_mises, 4), MAX_MISES,
+                               'Max Mises (%.4g) exceeds threshold (%.4g); check units or singularities.' % (max_mises, MAX_MISES))
+                else:
+                    _add_check(checks, 'extreme_mises', 'ok', round(max_mises, 4), MAX_MISES,
+                               'Max Mises (%.4g) within threshold.' % max_mises)
+
+            # Extreme displacement check
+            if 'U' in fo_keys:
+                u_vals = fo_map['U'].values
+                max_u = None
+                for idx in range(len(u_vals)):
+                    vv = u_vals[idx]
+                    um = _value_of(vv, None, 'Magnitude')
+                    if not isinstance(um, (int, float)):
+                        um = _norm_of(getattr(vv, 'data', None))
+                    if isinstance(um, (int, float)) and not _has_nonfinite(um):
+                        if max_u is None or um > max_u:
+                            max_u = float(um)
+                char_len = _approx_char_length(odb)
+                if max_u is not None:
+                    u_thr = (0.5 * char_len) if (char_len and char_len > 0.0) else 1.0e5
+                    if max_u > u_thr:
+                        _add_check(checks, 'extreme_displacement', 'warn', round(max_u, 4), round(u_thr, 4),
+                                   'Max displacement (%.4g) exceeds threshold (%.4g); check constraints/units.' % (max_u, u_thr))
+                    else:
+                        _add_check(checks, 'extreme_displacement', 'ok', round(max_u, 4), round(u_thr, 4),
+                                   'Max displacement (%.4g) within threshold.' % max_u)
+
+            # Excessive PEEQ yield fraction check
+            if 'PEEQ' in fo_keys:
+                p_vals = fo_map['PEEQ'].values
+                total_p = len(p_vals)
+                yielded = 0
+                for idx in range(total_p):
+                    pv = _value_of(p_vals[idx], None, None)
+                    if isinstance(pv, (int, float)) and not _has_nonfinite(pv) and pv > 1.0e-6:
+                        yielded += 1
+                if total_p > 0:
+                    frac = float(yielded) / float(total_p)
+                    if frac > MAX_PEEQ_FRAC:
+                        _add_check(checks, 'peeq_yield_fraction', 'warn', round(frac, 4), MAX_PEEQ_FRAC,
+                                   'Yielded PEEQ fraction (%.3f) exceeds threshold (%.3f).' % (frac, MAX_PEEQ_FRAC))
+                    else:
+                        _add_check(checks, 'peeq_yield_fraction', 'ok', round(frac, 4), MAX_PEEQ_FRAC,
+                                   'Yielded PEEQ fraction (%.3f) within threshold.' % frac)
+
+            # Thermal residual temperature check
+            temp_field = 'NT11' if 'NT11' in fo_keys else ('TEMP' if 'TEMP' in fo_keys else None)
+            if temp_field is not None:
+                t_vals = fo_map[temp_field].values
+                max_t = None
+                for idx in range(len(t_vals)):
+                    tv = _value_of(t_vals[idx], None, None)
+                    if isinstance(tv, (int, float)) and not _has_nonfinite(tv):
+                        if max_t is None or tv > max_t:
+                            max_t = float(tv)
+                if max_t is not None:
+                    if max_t > MAX_FINAL_TEMP:
+                        _add_check(checks, 'thermal_residual_temp', 'warn', round(max_t, 4), MAX_FINAL_TEMP,
+                                   'Final %s max (%.4g) exceeds ambient threshold (%.4g).' % (temp_field, max_t, MAX_FINAL_TEMP))
+                    else:
+                        _add_check(checks, 'thermal_residual_temp', 'ok', round(max_t, 4), MAX_FINAL_TEMP,
+                                   'Final %s max (%.4g) within threshold.' % (temp_field, max_t))
+
+    # Optional .sta / .msg / .dat log checks
+    sta_path = os.path.join(resolved_wd, resolved_job + '.sta')
+    if os.path.isfile(sta_path):
+        try:
+            with open(sta_path, 'r') as fh:
+                sta_text = fh.read()
+            sta_upper = sta_text.upper()
+            if 'HAS NOT BEEN COMPLETED' in sta_upper or 'EXITED WITH ERRORS' in sta_upper:
+                _add_check(checks, 'sta_completion', 'fail', 'not_completed', 'completed',
+                           '.sta reports job did not complete cleanly.')
+            elif 'THE ANALYSIS HAS COMPLETED SUCCESSFULLY' in sta_upper or 'ANALYSIS HAS BEEN COMPLETED SUCCESSFULLY' in sta_upper:
+                _add_check(checks, 'sta_completion', 'ok', 'completed', 'completed',
+                           '.sta confirms successful completion.')
+            else:
+                _add_check(checks, 'sta_completion', 'warn', 'unknown', 'completed',
+                           '.sta exists but lacks completion banner.')
+        except (IOError, OSError) as io_err:
+            _add_check(checks, 'sta_completion', 'warn', 'unreadable', 'completed',
+                       'Could not read .sta: %s' % io_err)
+
+    msg_path = os.path.join(resolved_wd, resolved_job + '.msg')
+    if os.path.isfile(msg_path):
+        rx_warn = re.compile(r'^\*\*\*WARNING', re.I)
+        rx_cut = re.compile(r'(CUTTING BACK|ATTEMPT\s+[2-9]|TOO MANY ATTEMPTS|SEVERE DISCONTINUITY)', re.I)
+        warn_cnt = 0
+        cut_cnt = 0
+        try:
+            with open(msg_path, 'r') as fh:
+                for line in fh:
+                    if rx_warn.search(line):
+                        warn_cnt += 1
+                    if rx_cut.search(line):
+                        cut_cnt += 1
+            if warn_cnt > 20 or cut_cnt > 5:
+                _add_check(checks, 'solver_cutbacks_warnings', 'warn',
+                           'warnings=%d,cutbacks=%d' % (warn_cnt, cut_cnt),
+                           'warnings<=20,cutbacks<=5',
+                           '.msg shows %d warning(s) and %d cutback/attempt marker(s).' % (warn_cnt, cut_cnt))
+            else:
+                _add_check(checks, 'solver_cutbacks_warnings', 'ok',
+                           'warnings=%d,cutbacks=%d' % (warn_cnt, cut_cnt),
+                           'warnings<=20,cutbacks<=5',
+                           '.msg warnings/cutbacks within limits.')
+        except (IOError, OSError) as io_err:
+            _add_check(checks, 'solver_cutbacks_warnings', 'warn', 'unreadable', 'ok',
+                       'Could not read .msg: %s' % io_err)
+
+    dat_path = os.path.join(resolved_wd, resolved_job + '.dat')
+    if os.path.isfile(dat_path):
+        rx_err = re.compile(r'^\*\*\*ERROR', re.I)
+        rx_warn = re.compile(r'^\*\*\*WARNING', re.I)
+        err_cnt = 0
+        warn_cnt = 0
+        try:
+            with open(dat_path, 'r') as fh:
+                for line in fh:
+                    if rx_err.search(line):
+                        err_cnt += 1
+                    elif rx_warn.search(line):
+                        warn_cnt += 1
+            if err_cnt > 0:
+                _add_check(checks, 'dat_diagnostics', 'fail',
+                           'errors=%d,warnings=%d' % (err_cnt, warn_cnt),
+                           'errors=0',
+                           '.dat contains %d error(s) and %d warning(s).' % (err_cnt, warn_cnt))
+            elif warn_cnt > 20:
+                _add_check(checks, 'dat_diagnostics', 'warn',
+                           'errors=%d,warnings=%d' % (err_cnt, warn_cnt),
+                           'warnings<=20',
+                           '.dat contains %d warning(s).' % warn_cnt)
+            else:
+                _add_check(checks, 'dat_diagnostics', 'ok',
+                           'errors=%d,warnings=%d' % (err_cnt, warn_cnt),
+                           'errors=0,warnings<=20',
+                           '.dat diagnostics within limits.')
+        except (IOError, OSError) as io_err:
+            _add_check(checks, 'dat_diagnostics', 'warn', 'unreadable', 'ok',
+                       'Could not read .dat: %s' % io_err)
+
+    n_ok = 0
+    n_warn = 0
+    n_fail = 0
+    for c in checks:
+        st = c['status']
+        if st == 'fail':
+            n_fail += 1
+        elif st == 'warn':
+            n_warn += 1
+        else:
+            n_ok += 1
+    overall = 'fail' if n_fail > 0 else ('warn' if n_warn > 0 else 'ok')
+    result = {
+        'success': True,
+        'status': overall,
+        'odb': os.path.basename(ODB_PATH),
+        'job_name': resolved_job,
+        'workdir': resolved_wd,
+        'checks': checks,
+        'counts': {'ok': n_ok, 'warn': n_warn, 'fail': n_fail},
+        'summary': 'Silent-failure audit %s: %d ok, %d warn, %d fail.' % (overall.upper(), n_ok, n_warn, n_fail),
+    }
+except Exception as e:
+    import traceback
+    result = {
+        'success': False,
+        'status': 'fail',
+        'error': str(e),
+        'checks': checks,
+        'summary': 'Silent-failure audit failed: %s' % str(e),
+        'traceback': traceback.format_exc(),
+    }
+finally:
+    try:
+        if odb is not None:
+            odb.close()
+    except (OSError, IOError, RuntimeError, AttributeError):
+        pass
+""".replace("__ODB__", json.dumps(odb_path)) \
+   .replace("__JOB__", json.dumps(job_name.strip() if job_name else "")) \
+   .replace("__WORKDIR__", json.dumps(workdir.strip() if workdir else "")) \
+   .replace("__MAX_MISES__", repr(float(max_mises_mpa))) \
+   .replace("__MAX_PEEQ_FRAC__", repr(float(max_peeq_fraction))) \
+   .replace("__MAX_FINAL_TEMP__", repr(float(max_final_temp_c))) \
+   .replace("__HELPERS__", _ODB_HELPERS)
+    return await _exec(code, timeout or 120.0)
+
+
+@mcp.tool()
+async def diagnose_job(
+    job_name: str,
+    workdir: str | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Parse .sta, .msg, .dat, .log, and .lck files to diagnose an Abaqus 2023 job.
+
+    Classifies common solver/environment issues (convergence cutbacks, zero-pivot
+    or numerical singularity, excessive element distortion, negative eigenvalues,
+    license errors, Fortran compile/link errors, missing user subroutines,
+    memory/disk exhaustion, stale .lck files) with actionable Abaqus 2023
+    remediation hints.
+    """
+    if not job_name.strip():
+        raise ValueError("job_name must not be empty")
+    code = r"""
+import os, re
+JOB_NAME = __JOB__
+WORKDIR = __WORKDIR__
+
+wd = WORKDIR if WORKDIR else os.getcwd()
+files_found = []
+files_missing = []
+
+# Structured regex catalog: (category, severity, regex, hint)
+PATTERNS = [
+    ('convergence_cutbacks', 'fail',
+     r'(TIME INCREMENT REQUIRED IS LESS THAN THE MINIMUM SPECIFIED|TOO MANY ATTEMPTS MADE FOR THIS INCREMENT|TOO MANY INCREMENTS NEEDED TO COMPLETE THE STEP|CONVERGENCE NOT ACHIEVED)',
+     'Reduce initial/min time increment, check contact/material stability, inspect .msg for max residual DOF, or enable automatic stabilization cautiously.'),
+    ('zero_pivot_singularity', 'fail',
+     r'(ZERO PIVOT|NUMERICAL SINGULARITY|OVERCONSTRAINT)',
+     'Check boundary conditions for rigid-body modes, disconnected parts, missing Tie/Contact constraints, or conflicting MPC/BC overconstraints.'),
+    ('excessive_distortion', 'fail',
+     r'(EXCESSIVELY DISTORTED|DISTORTION.*EXCEEDED|NEGATIVE ELEMENT VOLUME|VOLUMETRIC LOCKING)',
+     'Refine/remesh distorted region, switch element formulation (e.g. C3D8R/C3D8H or enhanced hourglass control), check units/material stiffness, or ramp load more gradually.'),
+    ('negative_eigenvalues', 'warn',
+     r'NEGATIVE EIGENVALUE',
+     'Indicates local buckling, softening, or insufficient constraint. Check BCs, contact closure, or consider Riks/stabilization if buckling is physical.'),
+    ('license_error', 'fail',
+     r'(FLEXnet Licensing error|LICENSE\s+ERROR|UNABLE TO CHECK OUT.*LICENSE|NO LICENSE|LM_LICENSE_FILE)',
+     'Verify Abaqus 2023 license server connectivity (LM_LICENSE_FILE / DSLS), token availability, and parallel CPU token quota.'),
+    ('missing_user_subroutine', 'fail',
+     r'(USER SUBROUTINE\s+[\w]+\s+IS MISSING|MISSING USER SUBROUTINE|SPECIFIED USER SUBROUTINE.*NOT FOUND)',
+     'Pass user=<subroutine.for> to Job/submit and verify the exact Abaqus 2023 subroutine name and interface signature.'),
+    ('fortran_compile_error', 'fail',
+     r'(Problem during compilation|LINK\s*:\s*fatal error|fatal error LNK|error FOR\d+|error #\d+|ifort.*error)',
+     'Inspect .log for compiler diagnostics; verify Intel Fortran + VS Build Tools are initialized for Abaqus 2023 and fix source syntax/link errors.'),
+    ('memory_disk_error', 'fail',
+     r'(OUT OF MEMORY|INSUFFICIENT MEMORY|NO SPACE LEFT ON DEVICE|DISK.*FULL|FILE WRITE ERROR|ERROR WRITING TO|CANNOT ALLOCATE MEMORY)',
+     'Lower memory setting or use fewer domains/CPUs, free scratch disk space on the Abaqus temp/work drive, and check write permissions.'),
+    ('generic_error', 'fail',
+     r'^\*\*\*ERROR',
+     'Inspect the cited file/line context in Abaqus 2023 documentation and fix the reported keyword/model error before resubmitting.'),
+    ('solver_warning', 'warn',
+     r'^\*\*\*WARNING',
+     'Review warnings to ensure they do not mask unintended BCs, distorted elements, or unit mismatches.'),
+]
+
+compiled = []
+for cat, sev, pat, hint in PATTERNS:
+    compiled.append((cat, sev, re.compile(pat, re.I), hint))
+
+findings_by_cat = {}
+cat_order = []
+error_count = 0
+warning_count = 0
+sta_status = 'missing'
+
+# Check stale .lck file
+lck_path = os.path.join(wd, JOB_NAME + '.lck')
+if os.path.isfile(lck_path):
+    files_found.append(JOB_NAME + '.lck')
+    findings_by_cat['stale_lock'] = {
+        'category': 'stale_lock',
+        'severity': 'warn',
+        'file': JOB_NAME + '.lck',
+        'line_number': 0,
+        'match': 'Lock file exists: ' + lck_path,
+        'samples': ['Lock file exists: ' + lck_path],
+        'count': 1,
+        'hint': 'If no solver process is active for this job, delete the stale .lck file before resubmitting or opening the ODB for write.',
+    }
+    cat_order.append('stale_lock')
+    warning_count += 1
+else:
+    files_missing.append(JOB_NAME + '.lck')
+
+for ext in ('.sta', '.msg', '.dat', '.log'):
+    fname = JOB_NAME + ext
+    fpath = os.path.join(wd, fname)
+    if not os.path.isfile(fpath):
+        files_missing.append(fname)
+        continue
+    files_found.append(fname)
+    try:
+        with open(fpath, 'r') as fh:
+            line_no = 0
+            for raw_line in fh:
+                line_no += 1
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if ext == '.sta':
+                    up = line.upper()
+                    if 'THE ANALYSIS HAS COMPLETED SUCCESSFULLY' in up or 'ANALYSIS HAS BEEN COMPLETED SUCCESSFULLY' in up:
+                        sta_status = 'completed'
+                    elif 'HAS NOT BEEN COMPLETED' in up or 'EXITED WITH ERRORS' in up:
+                        sta_status = 'failed'
+                    elif sta_status == 'missing':
+                        sta_status = 'running_or_incomplete'
+                for cat, sev, rx, hint in compiled:
+                    if rx.search(line):
+                        if sev == 'fail':
+                            error_count += 1
+                        else:
+                            warning_count += 1
+                        if cat not in findings_by_cat:
+                            findings_by_cat[cat] = {
+                                'category': cat,
+                                'severity': sev,
+                                'file': fname,
+                                'line_number': line_no,
+                                'match': line[:240],
+                                'samples': [line[:240]],
+                                'count': 1,
+                                'hint': hint,
+                            }
+                            cat_order.append(cat)
+                        else:
+                            rec = findings_by_cat[cat]
+                            rec['count'] += 1
+                            sample = line[:240]
+                            if len(rec['samples']) < 5 and sample not in rec['samples']:
+                                rec['samples'].append(sample)
+                        # Specific category supersedes catch-all generic_error on the same line
+                        if cat != 'generic_error' and cat != 'solver_warning':
+                            break
+    except (IOError, OSError) as io_err:
+        findings_by_cat['read_error_' + ext[1:]] = {
+            'category': 'file_read_error',
+            'severity': 'warn',
+            'file': fname,
+            'line_number': 0,
+            'match': str(io_err),
+            'samples': [str(io_err)],
+            'count': 1,
+            'hint': 'Verify file permissions and that no process holds an exclusive lock on ' + fname,
+        }
+        cat_order.append('read_error_' + ext[1:])
+        warning_count += 1
+
+findings = [findings_by_cat[k] for k in cat_order]
+has_fail = False
+has_warn = False
+for f in findings:
+    if f['severity'] == 'fail':
+        has_fail = True
+    elif f['severity'] == 'warn':
+        has_warn = True
+
+if sta_status == 'failed':
+    has_fail = True
+
+overall = 'fail' if has_fail else ('warn' if has_warn else 'ok')
+top_cats = [f['category'] for f in findings[:5]]
+if top_cats:
+    summary = 'Job %s (%s): sta=%s, %d finding group(s) [%s].' % (
+        JOB_NAME, overall.upper(), sta_status, len(findings), ', '.join(top_cats))
+else:
+    summary = 'Job %s (%s): sta=%s, no error/warning patterns matched.' % (
+        JOB_NAME, overall.upper(), sta_status)
+
+result = {
+    'success': True,
+    'status': overall,
+    'job_name': JOB_NAME,
+    'workdir': wd,
+    'sta_status': sta_status,
+    'files_found': files_found,
+    'files_missing': files_missing,
+    'error_count': error_count,
+    'warning_count': warning_count,
+    'findings': findings,
+    'summary': summary,
+}
+""".replace("__JOB__", json.dumps(job_name.strip())) \
+   .replace("__WORKDIR__", json.dumps(workdir.strip() if workdir else ""))
+    return await _exec(code, timeout or 60.0)
+
+
+@mcp.tool()
+async def capture_result_contours(
+    odb_path: str,
+    variable: str = "S",
+    invariant: str | None = "Mises",
+    component: str | None = None,
+    step_index: int = -1,
+    frame_index: int = -1,
+    view: str = "Iso",
+    output_path: str | None = None,
+    width: int = 1600,
+    height: int = 1000,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Open an ODB in the CAE viewport, plot contours, call vp.restore(), and export PNG.
+
+    Uses integer step/frame indices (supports negative indexing) and an ASCII-safe
+    output path to avoid Abaqus 2023 printToFile Unicode issues. Returns image
+    metadata, output_path, and base64-encoded PNG bytes.
+    """
+    if not odb_path.strip():
+        raise ValueError("odb_path must not be empty")
+    code = r"""
+import os, tempfile, base64, uuid
+from abaqus import session
+import abaqusConstants as C
+
+ODB_PATH = __ODB__
+VARIABLE = __VAR__
+INVARIANT = __INV__
+COMPONENT = __COMP__
+STEP_IDX = int(__STEP_IDX__)
+FRAME_IDX = int(__FRAME_IDX__)
+VIEW_NAME = __VIEW__
+OUT_PATH = __OUT_PATH__
+WIDTH = int(__WIDTH__)
+HEIGHT = int(__HEIGHT__)
+
+def _is_ascii(s):
+    try:
+        if hasattr(s, 'encode'):
+            s.encode('ascii')
+        return True
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return False
+
+result = {}
+try:
+    ascii_fallback = False
+    requested_path = OUT_PATH
+    if OUT_PATH and _is_ascii(OUT_PATH):
+        target_path = OUT_PATH
+        out_dir = os.path.dirname(target_path)
+        if out_dir and not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+    else:
+        if OUT_PATH:
+            ascii_fallback = True
+        target_path = os.path.join(
+            tempfile.gettempdir(),
+            'abaqus_contour_%s.png' % uuid.uuid4().hex[:12],
+        )
+
+    # Reuse already-open ODB in session.odbs if present; otherwise open read-only.
+    odb = None
+    if hasattr(session, 'odbs') and ODB_PATH in session.odbs.keys():
+        odb = session.odbs[ODB_PATH]
+    else:
+        odb = session.openOdb(name=ODB_PATH, readOnly=True)
+
+    steps = list(odb.steps.keys())
+    if not steps:
+        raise ValueError('ODB has no steps: ' + ODB_PATH)
+    si = STEP_IDX if STEP_IDX >= 0 else (len(steps) + STEP_IDX)
+    if si < 0 or si >= len(steps):
+        raise IndexError('step_index %d out of range (0..%d)' % (STEP_IDX, len(steps) - 1))
+    step_name = steps[si]
+    frames = odb.steps[step_name].frames
+    if not frames:
+        raise ValueError('Step %s has no frames' % step_name)
+    fi = FRAME_IDX if FRAME_IDX >= 0 else (len(frames) + FRAME_IDX)
+    if fi < 0 or fi >= len(frames):
+        raise IndexError('frame_index %d out of range (0..%d)' % (FRAME_IDX, len(frames) - 1))
+    frame_obj = frames[fi]
+    frame_value = float(getattr(frame_obj, 'frameValue', 0.0) or 0.0)
+
+    # Select viewport cleanly
+    vp_name = getattr(session, 'currentViewportName', None)
+    if not vp_name or vp_name not in session.viewports.keys():
+        vp_keys = list(session.viewports.keys())
+        if not vp_keys:
+            raise RuntimeError('No active Abaqus viewport available')
+        vp_name = vp_keys[0]
+    vp = session.viewports[vp_name]
+
+    vp.setValues(displayedObject=odb)
+    odb_disp = vp.odbDisplay
+    try:
+        odb_disp.display.setValues(plotState=(C.CONTOURS_ON_DEF,))
+    except (AttributeError, TypeError, ValueError):
+        pass
+
+    # Integer indices required on Abaqus 2023
+    odb_disp.setFrame(step=si, frame=fi)
+
+    # Resolve outputPosition from field metadata when available
+    out_pos = None
+    if VARIABLE in frame_obj.fieldOutputs:
+        out_pos = getattr(frame_obj.fieldOutputs[VARIABLE], 'position', None)
+    if out_pos is None:
+        if VARIABLE in ('S', 'PEEQ', 'PE', 'LE', 'E', 'ENER'):
+            out_pos = getattr(C, 'INTEGRATION_POINT', None)
+        else:
+            out_pos = getattr(C, 'NODAL', None)
+
+    pv_kwargs = {'variableLabel': VARIABLE}
+    if out_pos is not None:
+        pv_kwargs['outputPosition'] = out_pos
+    if INVARIANT:
+        pv_kwargs['refinement'] = (C.INVARIANT, INVARIANT)
+    elif COMPONENT:
+        pv_kwargs['refinement'] = (C.COMPONENT, COMPONENT)
+    odb_disp.setPrimaryVariable(**pv_kwargs)
+
+    # Apply requested view
+    if VIEW_NAME and hasattr(session, 'views') and VIEW_NAME in session.views.keys():
+        vp.view.setValues(session.views[VIEW_NAME])
+
+    # Always restore viewport before export to prevent blank captures
+    vp.restore()
+    try:
+        vp.view.fitView()
+    except (AttributeError, TypeError, RuntimeError):
+        pass
+
+    # Configure PNG image size when supported
+    if hasattr(session, 'pngOptions'):
+        try:
+            session.pngOptions.setValues(imageSize=(WIDTH, HEIGHT))
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+    # Strip trailing .png before printToFile to avoid .png.png double extension
+    if target_path.lower().endswith('.png'):
+        base_no_ext = target_path[:-4]
+        expected_png = target_path
+    else:
+        base_no_ext = target_path
+        expected_png = target_path + '.png'
+
+    session.printToFile(fileName=base_no_ext, format=C.PNG, canvasObjects=(vp,))
+
+    actual_path = expected_png
+    if not os.path.exists(actual_path) and os.path.exists(base_no_ext):
+        actual_path = base_no_ext
+    if not os.path.exists(actual_path):
+        raise RuntimeError('printToFile did not produce PNG at: ' + expected_png)
+
+    with open(actual_path, 'rb') as fh:
+        raw = fh.read()
+    b64 = base64.b64encode(raw).decode('ascii')
+
+    result = {
+        'success': True,
+        'odb_path': ODB_PATH,
+        'viewport': vp_name,
+        'variable': VARIABLE,
+        'invariant': INVARIANT,
+        'component': COMPONENT,
+        'step_name': step_name,
+        'step_index': si,
+        'frame_index': fi,
+        'frame_value': frame_value,
+        'view': VIEW_NAME,
+        'width': WIDTH,
+        'height': HEIGHT,
+        'output_path': actual_path,
+        'requested_path': requested_path,
+        'ascii_safe_fallback': ascii_fallback,
+        'size_bytes': len(raw),
+        'image_base64': b64,
+    }
+except Exception as e:
+    import traceback
+    result = {'success': False, 'error': str(e), 'traceback': traceback.format_exc()}
+""".replace("__ODB__", json.dumps(odb_path.strip())) \
+   .replace("__VAR__", json.dumps(variable.strip())) \
+   .replace("__INV__", json.dumps(invariant.strip()) if invariant else "None") \
+   .replace("__COMP__", json.dumps(component.strip()) if component else "None") \
+   .replace("__STEP_IDX__", repr(int(step_index))) \
+   .replace("__FRAME_IDX__", repr(int(frame_index))) \
+   .replace("__VIEW__", json.dumps(view.strip())) \
+   .replace("__OUT_PATH__", ("u" + json.dumps(output_path.strip())) if output_path else "None") \
+   .replace("__WIDTH__", repr(max(100, int(width)))) \
+   .replace("__HEIGHT__", repr(max(100, int(height))))
+    return await _exec(code, timeout or 90.0)
 
 
 # ---------------------------------------------------------------------------

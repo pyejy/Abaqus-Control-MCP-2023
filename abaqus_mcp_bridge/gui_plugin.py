@@ -58,7 +58,7 @@ try:
     _h = open(_EARLY_LOG, "a")
     _h.write("%s EARLY import begin file=%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), __file__))
     _h.close()
-except Exception:
+except (IOError, OSError):
     pass
 
 # ---- Python 2.7 shims ------------------------------------------------------ #
@@ -94,7 +94,7 @@ def _log(message):
             handle.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message))
         finally:
             handle.close()
-    except Exception:
+    except (IOError, OSError):
         pass
 
 
@@ -104,8 +104,8 @@ def _announce(message):
         main_window = getAFXApp().getAFXMainWindow()
         if hasattr(main_window, "writeToMessageArea"):
             main_window.writeToMessageArea(message)
-    except Exception:
-        pass
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        _log("announce writeToMessageArea skipped: %s" % exc)
 
 
 def _send(sock, payload):
@@ -152,7 +152,8 @@ def _load_diagnostics_source():
             if "def format_execution_error" in text:
                 _log("loaded diagnostics from %s" % path)
                 return text
-        except Exception:
+        except (IOError, OSError) as exc:
+            _log("skip diagnostics candidate %s: %s" % (path, exc))
             continue
     _log("diagnostics.py NOT found; using minimal fallback executor")
     return None
@@ -515,8 +516,8 @@ def _run_kernel_code(code, timeout):
         _log("sendCommand raised: %s\n%s" % (exc, traceback.format_exc()))
         try:
             os.remove(script_path)
-        except Exception:
-            pass
+        except OSError as rm_exc:
+            _log("cleanup failed for %s: %s" % (script_path, rm_exc))
         raise
 
     deadline = time.time() + timeout
@@ -530,8 +531,8 @@ def _run_kernel_code(code, timeout):
             for p in (response_path, script_path):
                 try:
                     os.remove(p)
-                except Exception:
-                    pass
+                except OSError as rm_exc:
+                    _log("cleanup failed for %s: %s" % (p, rm_exc))
             if not payload.get("ok"):
                 error = payload.get("error", {})
                 _log("kernel error: %s" % error.get("message", "kernel command failed"))
@@ -552,16 +553,16 @@ def _run_kernel_code(code, timeout):
                 handle.close()
             try:
                 os.remove(response_path)
-            except Exception:
-                pass
+            except OSError as rm_exc:
+                _log("cleanup failed for %s: %s" % (response_path, rm_exc))
             return payload.get("result", payload)
-        except Exception:
-            pass
+        except (IOError, OSError, ValueError) as exc:
+            _log("failed reading partial response %s: %s" % (response_path, exc))
 
     try:
         os.remove(script_path)
-    except Exception:
-        pass
+    except OSError as rm_exc:
+        _log("cleanup failed for %s: %s" % (script_path, rm_exc))
     raise TimeoutError("timed out waiting for Abaqus kernel response")
 
 
@@ -573,16 +574,16 @@ def _sendcommand_selftest():
     def P(msg):
         try:
             h = open(plog, "a"); h.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg)); h.close()
-        except Exception:
+        except (IOError, OSError):
             pass
     try:
         import inspect as _insp
         try:
             P("sendCommand sig=%s" % (_insp.signature(sendCommand),))
-        except Exception as e:
+        except (AttributeError, TypeError, ValueError) as e:
             P("sig introspection failed: %r" % e)
-    except Exception:
-        pass
+    except ImportError as e:
+        P("inspect import failed: %r" % e)
     # marker file path the kernel will write if it actually executes
     mk = os.path.join(tempfile.gettempdir(), "mcp_sc_marker.txt").replace("\\", "/")
     tiny = "open(r'%s','w').write('RAN')" % mk
@@ -604,7 +605,7 @@ def _sendcommand_selftest():
     for name, fn in variants:
         try:
             if os.path.exists(mk): os.remove(mk)
-        except Exception:
+        except OSError:
             pass
         raised = None
         try:
@@ -686,10 +687,17 @@ def _handle_on_gui_thread(item):
         code = (
             "import os, sys, platform\n"
             "from abaqus import mdb, session\n"
+            "_cpus = None\n"
             "try:\n"
-            "    _cpus = os.cpu_count()\n"
-            "except Exception:\n"
-            "    _cpus = None\n"
+            "    import multiprocessing\n"
+            "    _cpus = multiprocessing.cpu_count()\n"
+            "except (ImportError, NotImplementedError, OSError):\n"
+            "    _env_cpus = os.environ.get('NUMBER_OF_PROCESSORS')\n"
+            "    if _env_cpus:\n"
+            "        try:\n"
+            "            _cpus = int(_env_cpus)\n"
+            "        except (TypeError, ValueError):\n"
+            "            _cpus = None\n"
             "result = {'python': sys.version, 'executable': sys.executable, "
             "'platform': platform.platform(), 'pid': os.getpid(), "
             "'cpu_count': _cpus, "
@@ -854,6 +862,6 @@ try:
 except Exception as exc:
     try:
         _log("REGISTRATION FAILED: %s" % traceback.format_exc())
-    except Exception:
-        pass
+    except (IOError, OSError):
+        sys.stderr.write("REGISTRATION FAILED: %s\n" % exc)
     raise

@@ -181,7 +181,7 @@ def unparse_node(node, source=None):
     if hasattr(ast, "unparse"):
         try:
             return ast.unparse(node)
-        except Exception:
+        except (AttributeError, TypeError, ValueError, SyntaxError):
             pass
     if source is None:
         source = _CURRENT_SOURCE[0]
@@ -434,7 +434,7 @@ def summarize_mapping_keys(mapping_obj, missing_key):
             result["possible_keys"] = difflib.get_close_matches(
                 str(missing_key), key_texts, n=8, cutoff=0.45
             )
-        except Exception:
+        except (TypeError, ValueError):
             pass
     return result
 
@@ -443,14 +443,14 @@ def summarize_object_members(obj, missing_attr):
     result = {"possible_members": []}
     try:
         members = sorted([name for name in dir(obj) if not name.startswith("_")])
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return result
     if missing_attr:
         try:
             result["possible_members"] = difflib.get_close_matches(
                 missing_attr, members, n=10, cutoff=0.45
             )
-        except Exception:
+        except (TypeError, ValueError):
             pass
     return result
 
@@ -478,12 +478,12 @@ def summarize_callable(target_expr, namespace, invalid_keyword=None):
     doc = None
     try:
         doc = inspect.getdoc(target)
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         pass
     if not doc:
         try:
             doc = getattr(target, "__doc__", None)
-        except Exception:
+        except (AttributeError, TypeError):
             pass
 
     if doc:
@@ -498,7 +498,7 @@ def summarize_callable(target_expr, namespace, invalid_keyword=None):
                 extracted = extract_signature_from_docstring(doc, target_name)
                 if extracted:
                     sig_str = extracted
-        except Exception:
+        except (AttributeError, TypeError, ValueError, re.error):
             pass
 
     if len(sig_str) > 1000:
@@ -515,7 +515,7 @@ def summarize_callable(target_expr, namespace, invalid_keyword=None):
                     for p in sig.parameters.values()
                     if p.name not in ("self", "args", "kwargs")
                 ]
-            except Exception:
+            except (AttributeError, TypeError, ValueError):
                 pass
             if not valid_params:
                 valid_params = extract_params_from_sig(sig_str)
@@ -523,7 +523,7 @@ def summarize_callable(target_expr, namespace, invalid_keyword=None):
                 matches = difflib.get_close_matches(invalid_keyword, valid_params, n=5, cutoff=0.5)
                 if matches:
                     summary["possible_keywords"] = matches
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             pass
 
     return summary
@@ -696,9 +696,9 @@ def format_execution_error(code, exc, namespace=None):
                             detected_missing_key = val_key
                             detected_parent_path = p_path
                             break
-                    except Exception:
+                    except (AttributeError, KeyError, IndexError, TypeError, ValueError, LookupError):
                         pass
-        except Exception:
+        except (SyntaxError, TypeError, ValueError, IndexError):
             pass
 
     if is_key_error:
@@ -716,7 +716,7 @@ def format_execution_error(code, exc, namespace=None):
             try:
                 parent_obj = resolve_simple_expr(parent_path, namespace)
                 recovery.update(summarize_mapping_keys(parent_obj, missing_key))
-            except Exception:
+            except (AttributeError, KeyError, IndexError, TypeError, ValueError):
                 pass
     elif is_attribute_error:
         missing_attr = getattr(exc, "name", None)
@@ -731,7 +731,7 @@ def format_execution_error(code, exc, namespace=None):
         if source_obj is not None:
             try:
                 recovery.update(summarize_object_members(source_obj, missing_attr))
-            except Exception:
+            except (AttributeError, TypeError, ValueError):
                 pass
     elif is_name_error:
         missing_var = getattr(exc, "name", None)
@@ -799,7 +799,7 @@ def _make_buf():
         try:
             from StringIO import StringIO as _SIO
             return _TolerantBuf(_SIO())
-        except Exception:
+        except ImportError:
             pass
     import io as _io
     return _TolerantBuf(_io.StringIO())
@@ -826,7 +826,7 @@ class _TolerantBuf(object):
             # Abaqus' real stdout. The TypeError path below covers that case.
             try:
                 s = s.decode("ascii")
-            except Exception:
+            except (UnicodeDecodeError, UnicodeEncodeError, AttributeError):
                 pass
         elif sys.version_info[0] >= 3 and isinstance(s, bytes):
             s = s.decode("utf-8", "replace")
@@ -870,7 +870,7 @@ class _TolerantBuf(object):
             if alt is not None:
                 try:
                     return self._inner.write(alt)
-                except Exception:
+                except (TypeError, UnicodeEncodeError, UnicodeDecodeError, IOError, OSError):
                     pass
             # repr() yields byte-str on py2 -- patched streams reject THAT too.
             # Force the final fallback to unicode, and give up silently only
@@ -897,7 +897,7 @@ class _TolerantBuf(object):
     def flush(self):
         try:
             self._inner.flush()
-        except Exception:
+        except (AttributeError, IOError, OSError, ValueError):
             pass
 
     def isatty(self):
@@ -911,7 +911,7 @@ class _TolerantBuf(object):
         if sys.version_info[0] < 3 and isinstance(value, str):
             try:
                 value = value.decode("utf-8", "replace")
-            except Exception:
+            except (UnicodeDecodeError, AttributeError):
                 pass
         return value
 
